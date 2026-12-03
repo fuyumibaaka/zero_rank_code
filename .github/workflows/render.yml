@@ -1,0 +1,51 @@
+name: Render Animated Short
+
+on:
+  workflow_dispatch:
+    inputs:
+      video:
+        description: 'Folder video (di src/videos/)'
+        required: true
+        default: '05_zero_rank'
+      composition:
+        description: 'Preview (540x960) atau Video (1080x1920)'
+        required: true
+        default: 'Preview'
+        type: choice
+        options:
+          - Preview
+          - Video
+
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unzip code if needed
+        run: |
+          if [ -f zero_rank_code.zip ] && [ ! -f package.json ]; then
+            unzip -o zero_rank_code.zip
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Render MP4
+        env:
+          VIDEO: ${{ inputs.video }}
+        run: |
+          npx remotion render src/index.ts ${{ inputs.composition }} out/${{ inputs.video }}_${{ inputs.composition }}.mp4 --concurrency=4
+
+      - name: Upload MP4 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.video }}-${{ inputs.composition }}
+          path: out/${{ inputs.video }}_${{ inputs.composition }}.mp4
+          retention-days: 7
