@@ -41,7 +41,7 @@ jobs:
         env:
           VIDEO: ${{ inputs.video }}
         run: |
-          npx remotion render src/index.ts ${{ inputs.composition }} out/${{ inputs.video }}_${{ inputs.composition }}.mp4 --concurrency=4
+          npx remotion render src/index.ts ${{ inputs.composition }} out/${{ inputs.video }}_${{ inputs.composition }}.mp4 --concurrency=2
 
       - name: Upload MP4 Artifact
         uses: actions/upload-artifact@v4
