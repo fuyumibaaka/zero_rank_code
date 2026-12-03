@@ -1,12 +1,8 @@
-name: Render Animated Short
+name: Render Zero Rank
 
 on:
   workflow_dispatch:
     inputs:
-      video:
-        description: 'Folder video (di src/videos/)'
-        required: true
-        default: '05_zero_rank'
       composition:
         description: 'Preview (540x960) atau Video (1080x1920)'
         required: true
@@ -24,7 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Unzip code if needed
+      - name: Unzip code
         run: |
           if [ -f zero_rank_code.zip ] && [ ! -f package.json ]; then
             unzip -o zero_rank_code.zip
@@ -39,13 +35,13 @@ jobs:
 
       - name: Render MP4
         env:
-          VIDEO: ${{ inputs.video }}
+          VIDEO: 05_zero_rank
         run: |
-          npx remotion render src/index.ts ${{ inputs.composition }} out/${{ inputs.video }}_${{ inputs.composition }}.mp4 --concurrency=2
+          npx remotion render src/index.ts ${{ inputs.composition }} out/05_zero_rank_${{ inputs.composition }}.mp4 --concurrency=1 --timeout=180000
 
       - name: Upload MP4 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ inputs.video }}-${{ inputs.composition }}
-          path: out/${{ inputs.video }}_${{ inputs.composition }}.mp4
+          name: zero-rank-${{ inputs.composition }}
+          path: out/05_zero_rank_${{ inputs.composition }}.mp4
           retention-days: 7
