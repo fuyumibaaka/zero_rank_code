@@ -1,18 +1,58 @@
-name: Render Remotion + Three.js (lambat, tanpa GPU)
+name: Render Animasi (Kacaurus3D / Lite2D / Toon3D)
+
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Pilih mode render"
+        required: true
+        default: "Kacaurus3D"
+        type: choice
+        options:
+          - Kacaurus3D
+          - Lite2D
+          - Toon3D
+
 jobs:
   render:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
-      - name: Ekstrak zip jika belum ada package.json
+
+      - name: Ekstrak zip proyek jika belum ada package.json
         run: |
-          if [ ! -f package.json ]; then ZIP=$(ls -1 *.zip | head -n 1 || true); [ -n "$ZIP" ] && unzip -o "$ZIP" || { echo "package.json / zip tidak ada"; exit 1; }; fi
+          if [ ! -f package.json ]; then
+            ZIP=$(ls -1 *.zip | head -n 1 || true)
+            if [ -n "$ZIP" ]; then
+              echo "Mengekstrak $ZIP ..."
+              unzip -o "$ZIP"
+            else
+              echo "Error: package.json maupun file .zip tidak ditemukan di root repo."
+              exit 1
+            fi
+          fi
+
       - uses: actions/setup-node@v4
-        with: { node-version: "22" }
-      - run: npm install --no-audit --no-fund
-      - run: mkdir -p out && npm run render:threejs
-      - uses: actions/upload-artifact@v4
-        with: { name: threejs-mp4, path: out/*.mp4 }
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Render video (${{ inputs.mode }})
+        run: |
+          mkdir -p out
+          if [ "${{ inputs.mode }}" = "Lite2D" ]; then
+            npm run render:lite
+          elif [ "${{ inputs.mode }}" = "Toon3D" ]; then
+            npm run render:threejs
+          else
+            npm run render:kacaurus3d
+          fi
+
+      - name: Upload hasil MP4
+        uses: actions/upload-artifact@v4
+        with:
+          name: hasil-${{ inputs.mode }}-mp4
+          path: out/*.mp4
