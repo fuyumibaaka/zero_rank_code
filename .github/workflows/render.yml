@@ -26,23 +26,54 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Auto-extract zip or locate project root
+        id: locate
+        run: |
+          set -e
+          # If package.json is missing at root, check for uploaded zip archive first
+          if [ ! -f "package.json" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Found zip archive: $ZIP_FILE — extracting..."
+              mkdir -p _extracted
+              unzip -oq "$ZIP_FILE" -d _extracted
+            fi
+          fi
+          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
+          if [ -z "$PKG_PATH" ]; then
+            echo "::error::package.json tidak ditemukan! Pastikan file isi project atau file gojo_github_actions_package.zip sudah di-upload ke repo ini."
+            ls -la
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$PKG_PATH")
+          echo "Resolved project directory: $PROJ_DIR"
+          echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install Chromium & Vulkan/Mesa software WebGL deps
+      - name: Install Chromium & Mesa software WebGL deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libgl1-mesa-dri libegl1 libgles2 mesa-vulkan-icd-swrast || true
+          sudo apt-get install -y \
+            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libgbm1 libpango-1.0-0 libcairo2 libgl1-mesa-dri libegl1 libgles2 \
+            libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
 
       - name: Install npm dependencies
+        working-directory: ${{ steps.locate.outputs.dir }}
         run: npm install --legacy-peer-deps
 
       - name: Ensure Remotion Headless Chrome
+        working-directory: ${{ steps.locate.outputs.dir }}
         run: npx remotion browser ensure
 
       - name: Render video chunk ${{ matrix.part }} (frames ${{ matrix.range }})
+        working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           mkdir -p out
           npx remotion render src/index.ts GojoDescendant out/part_${{ matrix.part }}.mp4 \
@@ -60,7 +91,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: video-part-${{ matrix.part }}
-          path: out/part_${{ matrix.part }}.mp4
+          path: ${{ steps.locate.outputs.dir }}/out/part_${{ matrix.part }}.mp4
           retention-days: 3
 
   merge-final:
@@ -70,6 +101,25 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Auto-extract zip or locate project root
+        id: locate
+        run: |
+          set -e
+          if [ ! -f "public/final_audio.mp3" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              mkdir -p _extracted
+              unzip -oq "$ZIP_FILE" -d _extracted
+            fi
+          fi
+          AUDIO_PATH=$(find . -maxdepth 4 -path "*/public/final_audio.mp3" | head -n 1 || true)
+          if [ -z "$AUDIO_PATH" ]; then
+            echo "::error::public/final_audio.mp3 tidak ditemukan!"
+            exit 1
+          fi
+          echo "Resolved audio path: $AUDIO_PATH"
+          echo "audio=$AUDIO_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Download all 4 rendered chunks
         uses: actions/download-artifact@v4
@@ -93,7 +143,7 @@ jobs:
             "$PWD/chunks/part_3.mp4" > concat.txt
           mkdir -p final
           ffmpeg -y -f concat -safe 0 -i concat.txt \
-            -i public/final_audio.mp3 \
+            -i "${{ steps.locate.outputs.audio }}" \
             -c:v copy \
             -c:a aac -b:a 192k \
             -movflags +faststart \
