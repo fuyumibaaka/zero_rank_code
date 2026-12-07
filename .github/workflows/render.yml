@@ -1,4 +1,4 @@
-name: Render What If Gojo Descendant (1080x1920 Polyfork 3D)
+name: Render What If Born As Sukuna (1080x1920 V2 Semi-3D)
 
 on:
   workflow_dispatch:
@@ -15,21 +15,21 @@ jobs:
       matrix:
         include:
           - part: "0"
-            range: "0-437"
+            range: "0-445"
           - part: "1"
-            range: "438-874"
+            range: "446-891"
           - part: "2"
-            range: "875-1312"
+            range: "892-1337"
           - part: "3"
-            range: "1313-1749"
+            range: "1338-1782"
           - part: "4"
-            range: "1750-2187"
+            range: "1783-2228"
           - part: "5"
-            range: "2188-2624"
+            range: "2229-2673"
           - part: "6"
-            range: "2625-3061"
+            range: "2674-3118"
           - part: "7"
-            range: "3062-3497"
+            range: "3119-3563"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -48,7 +48,7 @@ jobs:
           fi
           PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
           if [ -z "$PKG_PATH" ]; then
-            echo "::error::package.json tidak ditemukan! Pastikan file isi project atau gojo_github_actions_package.zip sudah di-upload."
+            echo "::error::package.json tidak ditemukan! Pastikan file isi project atau sukuna_github_actions_package.zip sudah di-upload."
             ls -la
             exit 1
           fi
@@ -83,7 +83,7 @@ jobs:
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           mkdir -p out
-          npx remotion render src/index.ts GojoDescendant out/part_${{ matrix.part }}.mp4 \
+          npx remotion render src/index.ts SukunaStory out/part_${{ matrix.part }}.mp4 \
             --frames=${{ matrix.range }} \
             --gl=swangle \
             --chromium-flags='{"enable-unsafe-swiftshader":true,"ignore-gpu-blocklist":true}' \
@@ -98,7 +98,7 @@ jobs:
       - name: Upload chunk ${{ matrix.part }}
         uses: actions/upload-artifact@v4
         with:
-          name: video-part-${{ matrix.part }}
+          name: sukuna-part-${{ matrix.part }}
           path: ${{ steps.locate.outputs.dir }}/out/part_${{ matrix.part }}.mp4
           retention-days: 3
 
@@ -132,7 +132,7 @@ jobs:
       - name: Download all 8 rendered chunks
         uses: actions/download-artifact@v4
         with:
-          pattern: video-part-*
+          pattern: sukuna-part-*
           path: chunks
           merge-multiple: true
 
@@ -160,12 +160,12 @@ jobs:
             -c:a aac -b:a 192k \
             -movflags +faststart \
             -shortest \
-            final/What_If_Gojo_Descendant_1080x1920.mp4
-          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 final/What_If_Gojo_Descendant_1080x1920.mp4
+            final/What_If_Born_As_Sukuna_1080x1920.mp4
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 final/What_If_Born_As_Sukuna_1080x1920.mp4
 
       - name: Upload Final 1080x1920 MP4 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: What_If_Gojo_Descendant_1080x1920
-          path: final/What_If_Gojo_Descendant_1080x1920.mp4
+          name: What_If_Born_As_Sukuna_1080x1920
+          path: final/What_If_Born_As_Sukuna_1080x1920.mp4
           retention-days: 14
