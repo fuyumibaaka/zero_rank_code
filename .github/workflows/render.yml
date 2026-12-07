@@ -1,58 +1,109 @@
-name: Render Animasi (Kacaurus3D / Lite2D / Toon3D)
+name: Render What If Gojo Descendant (1080x1920 Polyfork 3D)
 
 on:
   workflow_dispatch:
-    inputs:
-      mode:
-        description: "Pilih mode render"
-        required: true
-        default: "Kacaurus3D"
-        type: choice
-        options:
-          - Kacaurus3D
-          - Lite2D
-          - Toon3D
+  push:
+    branches: [ main, master ]
 
 jobs:
-  render:
+  render-parts:
+    name: Render Part ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 360
+    timeout-minutes: 45
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - part: "0"
+            range: "0-874"
+          - part: "1"
+            range: "875-1749"
+          - part: "2"
+            range: "1750-2624"
+          - part: "3"
+            range: "2625-3497"
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Ekstrak zip proyek jika belum ada package.json
-        run: |
-          if [ ! -f package.json ]; then
-            ZIP=$(ls -1 *.zip | head -n 1 || true)
-            if [ -n "$ZIP" ]; then
-              echo "Mengekstrak $ZIP ..."
-              unzip -o "$ZIP"
-            else
-              echo "Error: package.json maupun file .zip tidak ditemukan di root repo."
-              exit 1
-            fi
-          fi
-
-      - uses: actions/setup-node@v4
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
           node-version: "22"
 
-      - name: Install dependencies
-        run: npm install --no-audit --no-fund
+      - name: Install Chromium & Vulkan/Mesa software WebGL deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2t64 libpango-1.0-0 libcairo2 libgl1-mesa-dri libegl1 libgles2 mesa-vulkan-icd-swrast || true
 
-      - name: Render video (${{ inputs.mode }})
+      - name: Install npm dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Ensure Remotion Headless Chrome
+        run: npx remotion browser ensure
+
+      - name: Render video chunk ${{ matrix.part }} (frames ${{ matrix.range }})
         run: |
           mkdir -p out
-          if [ "${{ inputs.mode }}" = "Lite2D" ]; then
-            npm run render:lite
-          elif [ "${{ inputs.mode }}" = "Toon3D" ]; then
-            npm run render:threejs
-          else
-            npm run render:kacaurus3d
-          fi
+          npx remotion render src/index.ts GojoDescendant out/part_${{ matrix.part }}.mp4 \
+            --frames=${{ matrix.range }} \
+            --gl=angle \
+            --muted \
+            --codec=h264 \
+            --crf=18 \
+            --pixel-format=yuv420p \
+            --jpeg-quality=90 \
+            --concurrency=2 \
+            --timeout=120000
 
-      - name: Upload hasil MP4
+      - name: Upload chunk ${{ matrix.part }}
         uses: actions/upload-artifact@v4
         with:
-          name: hasil-${{ inputs.mode }}-mp4
-          path: out/*.mp4
+          name: video-part-${{ matrix.part }}
+          path: out/part_${{ matrix.part }}.mp4
+          retention-days: 3
+
+  merge-final:
+    name: Stitch Final 1080x1920 MP4 + Master Audio
+    needs: render-parts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all 4 rendered chunks
+        uses: actions/download-artifact@v4
+        with:
+          pattern: video-part-*
+          path: chunks
+          merge-multiple: true
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Concat chunks & mux unbroken master audio (VO + BGM + SFX)
+        run: |
+          ls -lh chunks/
+          printf "file '%s'\n" \
+            "$PWD/chunks/part_0.mp4" \
+            "$PWD/chunks/part_1.mp4" \
+            "$PWD/chunks/part_2.mp4" \
+            "$PWD/chunks/part_3.mp4" > concat.txt
+          mkdir -p final
+          ffmpeg -y -f concat -safe 0 -i concat.txt \
+            -i public/final_audio.mp3 \
+            -c:v copy \
+            -c:a aac -b:a 192k \
+            -movflags +faststart \
+            -shortest \
+            final/What_If_Gojo_Descendant_1080x1920.mp4
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 final/What_If_Gojo_Descendant_1080x1920.mp4
+
+      - name: Upload Final 1080x1920 MP4 Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: What_If_Gojo_Descendant_1080x1920
+          path: final/What_If_Gojo_Descendant_1080x1920.mp4
+          retention-days: 14
