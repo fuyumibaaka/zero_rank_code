@@ -9,19 +9,27 @@ jobs:
   render-parts:
     name: Render Part ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: true
       matrix:
         include:
           - part: "0"
-            range: "0-874"
+            range: "0-437"
           - part: "1"
-            range: "875-1749"
+            range: "438-874"
           - part: "2"
-            range: "1750-2624"
+            range: "875-1312"
           - part: "3"
-            range: "2625-3497"
+            range: "1313-1749"
+          - part: "4"
+            range: "1750-2187"
+          - part: "5"
+            range: "2188-2624"
+          - part: "6"
+            range: "2625-3061"
+          - part: "7"
+            range: "3062-3497"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -30,7 +38,6 @@ jobs:
         id: locate
         run: |
           set -e
-          # If package.json is missing at root, check for uploaded zip archive first
           if [ ! -f "package.json" ]; then
             ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
             if [ -n "$ZIP_FILE" ]; then
@@ -41,7 +48,7 @@ jobs:
           fi
           PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
           if [ -z "$PKG_PATH" ]; then
-            echo "::error::package.json tidak ditemukan! Pastikan file isi project atau file gojo_github_actions_package.zip sudah di-upload ke repo ini."
+            echo "::error::package.json tidak ditemukan! Pastikan file isi project atau gojo_github_actions_package.zip sudah di-upload."
             ls -la
             exit 1
           fi
@@ -78,14 +85,15 @@ jobs:
           mkdir -p out
           npx remotion render src/index.ts GojoDescendant out/part_${{ matrix.part }}.mp4 \
             --frames=${{ matrix.range }} \
-            --gl=angle \
+            --gl=swangle \
+            --chromium-flags='{"enable-unsafe-swiftshader":true,"ignore-gpu-blocklist":true}' \
             --muted \
             --codec=h264 \
             --crf=18 \
             --pixel-format=yuv420p \
             --jpeg-quality=90 \
             --concurrency=2 \
-            --timeout=120000
+            --timeout=180000
 
       - name: Upload chunk ${{ matrix.part }}
         uses: actions/upload-artifact@v4
@@ -121,7 +129,7 @@ jobs:
           echo "Resolved audio path: $AUDIO_PATH"
           echo "audio=$AUDIO_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Download all 4 rendered chunks
+      - name: Download all 8 rendered chunks
         uses: actions/download-artifact@v4
         with:
           pattern: video-part-*
@@ -140,7 +148,11 @@ jobs:
             "$PWD/chunks/part_0.mp4" \
             "$PWD/chunks/part_1.mp4" \
             "$PWD/chunks/part_2.mp4" \
-            "$PWD/chunks/part_3.mp4" > concat.txt
+            "$PWD/chunks/part_3.mp4" \
+            "$PWD/chunks/part_4.mp4" \
+            "$PWD/chunks/part_5.mp4" \
+            "$PWD/chunks/part_6.mp4" \
+            "$PWD/chunks/part_7.mp4" > concat.txt
           mkdir -p final
           ffmpeg -y -f concat -safe 0 -i concat.txt \
             -i "${{ steps.locate.outputs.audio }}" \
