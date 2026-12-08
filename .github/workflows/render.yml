@@ -1,35 +1,81 @@
-name: Render What If Born As Sukuna (1080x1920 V2 Semi-3D)
+name: Render What-If Cartoon 3D (Auto-Split Parallel swangle)
 
 on:
   workflow_dispatch:
+    inputs:
+      chunks:
+        description: "Number of parallel render runners (8, 12, or 16)"
+        required: false
+        default: "8"
+        type: choice
+        options:
+          - "8"
+          - "12"
+          - "16"
   push:
     branches: [ main, master ]
 
 jobs:
+  plan:
+    name: Detect Episode & Auto-Split Frame Matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      comp_id: ${{ steps.plan.outputs.comp_id }}
+      chunk_count: ${{ steps.plan.outputs.chunk_count }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-detect project, composition ID, and frame ranges
+        id: plan
+        run: |
+          set -e
+          if [ ! -f "package.json" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              mkdir -p _extracted
+              unzip -oq "$ZIP_FILE" -d _extracted
+            fi
+          fi
+          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
+          if [ -z "$PKG_PATH" ]; then
+            echo "::error::package.json not found! Upload the episode .zip or project files."
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$PKG_PATH")
+          CHUNKS="${{ github.event.inputs.chunks || '8' }}"
+          python3 - "$PROJ_DIR" "$CHUNKS" <<'PY'
+          import json, os, re, sys
+          proj, chunks = sys.argv[1], int(sys.argv[2])
+          root_tsx = open(os.path.join(proj, "src/Root.tsx")).read()
+          timings_ts = open(os.path.join(proj, "src/timings.ts")).read()
+          comp_m = re.search(r'id\s*=\s*["\']([^"\']+)["\']', root_tsx)
+          dur_m = re.search(r'DURATION_FRAMES\s*=\s*(\d+)', timings_ts)
+          comp_id = comp_m.group(1) if comp_m else "EpisodeVideo"
+          total = int(dur_m.group(1)) if dur_m else 3600
+          inc = []
+          for i in range(chunks):
+              s = (i * total) // chunks
+              e = ((i + 1) * total) // chunks - 1
+              if s <= e:
+                  inc.append({"part": str(i), "range": f"{s}-{e}"})
+          out = os.environ["GITHUB_OUTPUT"]
+          with open(out, "a") as f:
+              f.write(f"matrix={json.dumps({'include': inc})}\n")
+              f.write(f"comp_id={comp_id}\n")
+              f.write(f"chunk_count={len(inc)}\n")
+          print(f"Planned {len(inc)} chunks for {comp_id} ({total} frames)")
+          PY
+
   render-parts:
     name: Render Part ${{ matrix.part }}
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: true
-      matrix:
-        include:
-          - part: "0"
-            range: "0-445"
-          - part: "1"
-            range: "446-891"
-          - part: "2"
-            range: "892-1337"
-          - part: "3"
-            range: "1338-1782"
-          - part: "4"
-            range: "1783-2228"
-          - part: "5"
-            range: "2229-2673"
-          - part: "6"
-            range: "2674-3118"
-          - part: "7"
-            range: "3119-3563"
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -41,20 +87,12 @@ jobs:
           if [ ! -f "package.json" ]; then
             ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
             if [ -n "$ZIP_FILE" ]; then
-              echo "Found zip archive: $ZIP_FILE — extracting..."
               mkdir -p _extracted
               unzip -oq "$ZIP_FILE" -d _extracted
             fi
           fi
           PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
-          if [ -z "$PKG_PATH" ]; then
-            echo "::error::package.json tidak ditemukan! Pastikan file isi project atau sukuna_github_actions_package.zip sudah di-upload."
-            ls -la
-            exit 1
-          fi
-          PROJ_DIR=$(dirname "$PKG_PATH")
-          echo "Resolved project directory: $PROJ_DIR"
-          echo "dir=$PROJ_DIR" >> "$GITHUB_OUTPUT"
+          echo "dir=$(dirname "$PKG_PATH")" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -79,11 +117,11 @@ jobs:
         working-directory: ${{ steps.locate.outputs.dir }}
         run: npx remotion browser ensure
 
-      - name: Render video chunk ${{ matrix.part }} (frames ${{ matrix.range }})
+      - name: Render chunk ${{ matrix.part }} (frames ${{ matrix.range }})
         working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           mkdir -p out
-          npx remotion render src/index.ts SukunaStory out/part_${{ matrix.part }}.mp4 \
+          npx remotion render src/index.ts "${{ needs.plan.outputs.comp_id }}" out/part_${{ matrix.part }}.mp4 \
             --frames=${{ matrix.range }} \
             --gl=swangle \
             --chromium-flags='{"enable-unsafe-swiftshader":true,"ignore-gpu-blocklist":true}' \
@@ -98,19 +136,19 @@ jobs:
       - name: Upload chunk ${{ matrix.part }}
         uses: actions/upload-artifact@v4
         with:
-          name: sukuna-part-${{ matrix.part }}
+          name: render-part-${{ matrix.part }}
           path: ${{ steps.locate.outputs.dir }}/out/part_${{ matrix.part }}.mp4
           retention-days: 3
 
   merge-final:
     name: Stitch Final 1080x1920 MP4 + Master Audio
-    needs: render-parts
+    needs: [plan, render-parts]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-extract zip or locate project root
+      - name: Locate master audio
         id: locate
         run: |
           set -e
@@ -122,17 +160,12 @@ jobs:
             fi
           fi
           AUDIO_PATH=$(find . -maxdepth 4 -path "*/public/final_audio.mp3" | head -n 1 || true)
-          if [ -z "$AUDIO_PATH" ]; then
-            echo "::error::public/final_audio.mp3 tidak ditemukan!"
-            exit 1
-          fi
-          echo "Resolved audio path: $AUDIO_PATH"
           echo "audio=$AUDIO_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Download all 8 rendered chunks
+      - name: Download all rendered chunks
         uses: actions/download-artifact@v4
         with:
-          pattern: sukuna-part-*
+          pattern: render-part-*
           path: chunks
           merge-multiple: true
 
@@ -141,31 +174,28 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
-      - name: Concat chunks & mux unbroken master audio (VO + BGM + SFX)
+      - name: Concat chunks & mux unbroken master audio
         run: |
-          ls -lh chunks/
-          printf "file '%s'\n" \
-            "$PWD/chunks/part_0.mp4" \
-            "$PWD/chunks/part_1.mp4" \
-            "$PWD/chunks/part_2.mp4" \
-            "$PWD/chunks/part_3.mp4" \
-            "$PWD/chunks/part_4.mp4" \
-            "$PWD/chunks/part_5.mp4" \
-            "$PWD/chunks/part_6.mp4" \
-            "$PWD/chunks/part_7.mp4" > concat.txt
+          COUNT="${{ needs.plan.outputs.chunk_count }}"
+          : > concat.txt
+          for i in $(seq 0 $((COUNT - 1))); do
+            printf "file '%s'\n" "$PWD/chunks/part_${i}.mp4" >> concat.txt
+          done
           mkdir -p final
+          OUT_NAME="${{ needs.plan.outputs.comp_id }}_1080x1920.mp4"
           ffmpeg -y -f concat -safe 0 -i concat.txt \
             -i "${{ steps.locate.outputs.audio }}" \
             -c:v copy \
             -c:a aac -b:a 192k \
             -movflags +faststart \
             -shortest \
-            final/What_If_Born_As_Sukuna_1080x1920.mp4
-          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 final/What_If_Born_As_Sukuna_1080x1920.mp4
+            "final/${OUT_NAME}"
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 "final/${OUT_NAME}"
 
       - name: Upload Final 1080x1920 MP4 Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: What_If_Born_As_Sukuna_1080x1920
-          path: final/What_If_Born_As_Sukuna_1080x1920.mp4
+          name: ${{ needs.plan.outputs.comp_id }}_1080x1920
+          path: final/${{ needs.plan.outputs.comp_id }}_1080x1920.mp4
           retention-days: 14
+          
