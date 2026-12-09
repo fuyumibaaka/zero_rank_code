@@ -1,201 +1,33 @@
-name: Render What-If Cartoon 3D (Auto-Split Parallel swangle)
-
+name: Render Lite 2D (Remotion, tanpa Blender)
 on:
   workflow_dispatch:
     inputs:
-      chunks:
-        description: "Number of parallel render runners (8, 12, or 16)"
-        required: false
-        default: "8"
+      resolusi:
+        description: "Resolusi video akhir 9:16 (720p = 720x1280, 1080p = 1080x1920)"
+        required: true
+        default: "1080"
         type: choice
-        options:
-          - "8"
-          - "12"
-          - "16"
-  push:
-    branches: [ main, master ]
-
+        options: ["720", "1080"]
+      fps:
+        description: "Frame per detik (120 = sangat halus tapi 4x lebih lama; banyak platform membatasi)"
+        required: true
+        default: "30"
+        type: choice
+        options: ["30", "60", "120"]
 jobs:
-  plan:
-    name: Detect Episode & Auto-Split Frame Matrix
+  render:
     runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      comp_id: ${{ steps.plan.outputs.comp_id }}
-      chunk_count: ${{ steps.plan.outputs.chunk_count }}
+    timeout-minutes: 60
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Auto-detect project, composition ID, and frame ranges
-        id: plan
+      - uses: actions/checkout@v4
+      - name: Ekstrak zip jika belum ada package.json
         run: |
-          set -e
-          if [ ! -f "package.json" ]; then
-            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              mkdir -p _extracted
-              unzip -oq "$ZIP_FILE" -d _extracted
-            fi
-          fi
-          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
-          if [ -z "$PKG_PATH" ]; then
-            echo "::error::package.json not found! Upload the episode .zip or project files."
-            exit 1
-          fi
-          PROJ_DIR=$(dirname "$PKG_PATH")
-          CHUNKS="${{ github.event.inputs.chunks || '8' }}"
-          python3 - "$PROJ_DIR" "$CHUNKS" <<'PY'
-          import json, os, re, sys
-          proj, chunks = sys.argv[1], int(sys.argv[2])
-          root_tsx = open(os.path.join(proj, "src/Root.tsx")).read()
-          timings_ts = open(os.path.join(proj, "src/timings.ts")).read()
-          comp_m = re.search(r'id\s*=\s*["\']([^"\']+)["\']', root_tsx)
-          dur_m = re.search(r'DURATION_FRAMES\s*=\s*(\d+)', timings_ts)
-          comp_id = comp_m.group(1) if comp_m else "EpisodeVideo"
-          total = int(dur_m.group(1)) if dur_m else 3600
-          inc = []
-          for i in range(chunks):
-              s = (i * total) // chunks
-              e = ((i + 1) * total) // chunks - 1
-              if s <= e:
-                  inc.append({"part": str(i), "range": f"{s}-{e}"})
-          out = os.environ["GITHUB_OUTPUT"]
-          with open(out, "a") as f:
-              f.write(f"matrix={json.dumps({'include': inc})}\n")
-              f.write(f"comp_id={comp_id}\n")
-              f.write(f"chunk_count={len(inc)}\n")
-          print(f"Planned {len(inc)} chunks for {comp_id} ({total} frames)")
-          PY
-
-  render-parts:
-    name: Render Part ${{ matrix.part }}
-    needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: true
-      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Auto-extract zip or locate project root
-        id: locate
-        run: |
-          set -e
-          if [ ! -f "package.json" ]; then
-            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              mkdir -p _extracted
-              unzip -oq "$ZIP_FILE" -d _extracted
-            fi
-          fi
-          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
-          echo "dir=$(dirname "$PKG_PATH")" >> "$GITHUB_OUTPUT"
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install Chromium & Mesa software WebGL deps
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
-            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
-            libgbm1 libpango-1.0-0 libcairo2 libgl1-mesa-dri libegl1 libgles2 \
-            libvulkan1 mesa-vulkan-drivers
-          sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
-
-      - name: Install npm dependencies
-        working-directory: ${{ steps.locate.outputs.dir }}
-        run: npm install --legacy-peer-deps
-
-      - name: Ensure Remotion Headless Chrome
-        working-directory: ${{ steps.locate.outputs.dir }}
-        run: npx remotion browser ensure
-
-      - name: Render chunk ${{ matrix.part }} (frames ${{ matrix.range }})
-        working-directory: ${{ steps.locate.outputs.dir }}
-        run: |
-          mkdir -p out
-          npx remotion render src/index.ts "${{ needs.plan.outputs.comp_id }}" out/part_${{ matrix.part }}.mp4 \
-            --frames=${{ matrix.range }} \
-            --gl=swangle \
-            --chromium-flags='{"enable-unsafe-swiftshader":true,"ignore-gpu-blocklist":true}' \
-            --muted \
-            --codec=h264 \
-            --crf=18 \
-            --pixel-format=yuv420p \
-            --jpeg-quality=90 \
-            --concurrency=2 \
-            --timeout=180000
-
-      - name: Upload chunk ${{ matrix.part }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: render-part-${{ matrix.part }}
-          path: ${{ steps.locate.outputs.dir }}/out/part_${{ matrix.part }}.mp4
-          retention-days: 3
-
-  merge-final:
-    name: Stitch Final 1080x1920 MP4 + Master Audio
-    needs: [plan, render-parts]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Locate master audio
-        id: locate
-        run: |
-          set -e
-          if [ ! -f "public/final_audio.mp3" ]; then
-            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              mkdir -p _extracted
-              unzip -oq "$ZIP_FILE" -d _extracted
-            fi
-          fi
-          AUDIO_PATH=$(find . -maxdepth 4 -path "*/public/final_audio.mp3" | head -n 1 || true)
-          echo "audio=$AUDIO_PATH" >> "$GITHUB_OUTPUT"
-
-      - name: Download all rendered chunks
-        uses: actions/download-artifact@v4
-        with:
-          pattern: render-part-*
-          path: chunks
-          merge-multiple: true
-
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-
-      - name: Concat chunks & mux unbroken master audio
-        run: |
-          COUNT="${{ needs.plan.outputs.chunk_count }}"
-          : > concat.txt
-          for i in $(seq 0 $((COUNT - 1))); do
-            printf "file '%s'\n" "$PWD/chunks/part_${i}.mp4" >> concat.txt
-          done
-          mkdir -p final
-          OUT_NAME="${{ needs.plan.outputs.comp_id }}_1080x1920.mp4"
-          ffmpeg -y -f concat -safe 0 -i concat.txt \
-            -i "${{ steps.locate.outputs.audio }}" \
-            -c:v copy \
-            -c:a aac -b:a 192k \
-            -movflags +faststart \
-            -shortest \
-            "final/${OUT_NAME}"
-          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 "final/${OUT_NAME}"
-
-      - name: Upload Final 1080x1920 MP4 Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ needs.plan.outputs.comp_id }}_1080x1920
-          path: final/${{ needs.plan.outputs.comp_id }}_1080x1920.mp4
-          retention-days: 14
-          
+          if [ ! -f package.json ]; then ZIP=$(ls -1 *.zip | head -n 1 || true); [ -n "$ZIP" ] && unzip -o "$ZIP" || { echo "package.json / zip tidak ada"; exit 1; }; fi
+      - uses: actions/setup-node@v4
+        with: { node-version: "22" }
+      - run: npm install --no-audit --no-fund
+      - name: Atur resolusi dan fps
+        run: node scripts/set_render.mjs --res ${{ inputs.resolusi }} --fps ${{ inputs.fps }}
+      - run: mkdir -p out && npm run render:lite
+      - uses: actions/upload-artifact@v4
+        with: { name: lite2d-mp4, path: out/*.mp4 }
