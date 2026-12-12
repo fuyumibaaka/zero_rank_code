@@ -53,8 +53,39 @@ jobs:
           path: build/
           if-no-files-found: error
 
+  blender:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/cache@v4
+        with:
+          path: blender-dist
+          key: blender-${{ env.BLENDER_VERSION }}-linux
+      - name: Unduh Blender (sekali saja, dengan retry dan mirror)
+        run: |
+          set -u
+          F="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          mkdir -p blender-dist
+          [ -x blender-dist/blender ] && { echo "Blender sudah ada di cache"; exit 0; }
+          for attempt in 1 2 3 4 5; do
+            for base in "https://download.blender.org/release/Blender${BLENDER_MINOR}" \
+                        "https://mirror.clarkson.edu/blender/release/Blender${BLENDER_MINOR}" \
+                        "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_MINOR}" \
+                        "https://mirrors.ocf.berkeley.edu/blender/release/Blender${BLENDER_MINOR}"; do
+              echo "coba $base (percobaan $attempt)"
+              if curl -fL --connect-timeout 15 --max-time 300 --retry 2 -A "Mozilla/5.0" -o "/tmp/$F" "$base/$F" && tar -tJf "/tmp/$F" > /dev/null 2>&1; then
+                tar -xJf "/tmp/$F" -C blender-dist --strip-components=1
+                rm -f "/tmp/$F"
+                exit 0
+              fi
+              rm -f "/tmp/$F"
+            done
+            sleep $((attempt * 15 + RANDOM % 20))
+          done
+          echo "Gagal mengunduh Blender dari semua sumber"
+          exit 1
+
   render:
-    needs: prep
+    needs: [prep, blender]
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
@@ -74,22 +105,42 @@ jobs:
         with:
           name: build
           path: build
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         id: bcache
         with:
           path: blender-dist
           key: blender-${{ env.BLENDER_VERSION }}-linux
-      - name: Pasang Blender dan dependensi
+      - name: Pasang dependensi
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq xvfb ffmpeg libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 \
             libxi6 libxkbcommon0 libxxf86vm1 libxfixes3 libxrender1 libsm6 libglu1-mesa
-          if [ ! -x blender-dist/blender ]; then
-            mkdir -p blender-dist
-            curl -fL --retry 3 "https://download.blender.org/release/Blender${BLENDER_MINOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
-              | tar -xJ -C blender-dist --strip-components=1
-          fi
-          ./blender-dist/blender --version | head -n 1
+      - name: Pastikan Blender ada (cadangan jika cache hilang)
+        run: |
+          set -u
+          F="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
+          mkdir -p blender-dist
+          [ -x blender-dist/blender ] && { echo "Blender sudah ada di cache"; exit 0; }
+          for attempt in 1 2 3 4 5; do
+            for base in "https://download.blender.org/release/Blender${BLENDER_MINOR}" \
+                        "https://mirror.clarkson.edu/blender/release/Blender${BLENDER_MINOR}" \
+                        "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_MINOR}" \
+                        "https://mirrors.ocf.berkeley.edu/blender/release/Blender${BLENDER_MINOR}"; do
+              echo "coba $base (percobaan $attempt)"
+              if curl -fL --connect-timeout 15 --max-time 300 --retry 2 -A "Mozilla/5.0" -o "/tmp/$F" "$base/$F" && tar -tJf "/tmp/$F" > /dev/null 2>&1; then
+                tar -xJf "/tmp/$F" -C blender-dist --strip-components=1
+                rm -f "/tmp/$F"
+                exit 0
+              fi
+              rm -f "/tmp/$F"
+            done
+            sleep $((attempt * 15 + RANDOM % 20))
+          done
+          echo "Gagal mengunduh Blender dari semua sumber"
+          exit 1
+          
+      - name: Cek versi Blender
+        run: ./blender-dist/blender --version | head -n 1
       - name: Render shard ${{ matrix.shard }}
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
@@ -152,3 +203,4 @@ jobs:
           path: out/final.mp4
           if-no-files-found: error
           retention-days: 14
+          
