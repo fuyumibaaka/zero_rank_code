@@ -36,6 +36,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Ekstrak zip (jika repo hanya berisi file zip)
+        run: |
+          if [ ! -f tools/retime.py ]; then
+            Z=$(ls ./*.zip | head -n 1)
+            unzip -q -o "$Z" -d _z
+            if [ -d _z/stickman-shorts ]; then cp -a _z/stickman-shorts/. . ; else cp -a _z/. . ; fi
+          fi
       - name: Pasang ffmpeg
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - name: Sesuaikan timeline ke voice over
@@ -56,6 +63,13 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
+      - name: Ekstrak zip (jika repo hanya berisi file zip)
+        run: |
+          if [ ! -f tools/retime.py ]; then
+            Z=$(ls ./*.zip | head -n 1)
+            unzip -q -o "$Z" -d _z
+            if [ -d _z/stickman-shorts ]; then cp -a _z/stickman-shorts/. . ; else cp -a _z/. . ; fi
+          fi
       - uses: actions/download-artifact@v4
         with:
           name: build
@@ -112,6 +126,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Ekstrak zip (jika repo hanya berisi file zip)
+        run: |
+          if [ ! -f tools/retime.py ]; then
+            Z=$(ls ./*.zip | head -n 1)
+            unzip -q -o "$Z" -d _z
+            if [ -d _z/stickman-shorts ]; then cp -a _z/stickman-shorts/. . ; else cp -a _z/. . ; fi
+          fi
       - uses: actions/download-artifact@v4
         with:
           name: build
