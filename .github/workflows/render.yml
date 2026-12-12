@@ -1,153 +1,133 @@
-name: Render Video (8 job paralel)
+name: render
 
 on:
   workflow_dispatch:
     inputs:
-      story:
-        description: "Path file cerita (story.json)"
-        required: true
-        default: "story/story.json"
-      resolusi:
-        description: "Lebar video 9:16 (720 = 720x1280, 1080 = 1080x1920)"
-        required: true
-        default: "1080"
+      mode:
+        description: 'test_frame = 1 frame per shot (cek tampilan), full = render penuh'
         type: choice
-        options: ["1080", "720"]
+        options: [test_frame, full]
+        default: test_frame
+      resolution:
+        description: 'Tinggi video (720 = 720x1280, 1080 = 1080x1920)'
+        type: choice
+        options: ['720', '1080']
+        default: '720'
       fps:
-        description: "Frame per detik"
-        required: true
-        default: "30"
         type: choice
-        options: ["30", "24", "60"]
-      blur:
-        description: "Sampel waktu per frame (4 pada 30 fps = gerak sehalus 120 fps; 1 = mati, 8 = paling halus tapi 2x lebih lama)"
-        required: true
-        default: "4"
+        options: ['30', '60']
+        default: '30'
+      engine:
+        description: 'eevee (cepat) atau cycles (lambat, cadangan jika EEVEE gagal)'
         type: choice
-        options: ["4", "1", "2", "8"]
-      uji_cepat:
-        description: "Hanya render 30 frame pertama untuk cek tampilan"
-        required: true
-        default: "false"
-        type: choice
-        options: ["false", "true"]
+        options: [eevee, cycles]
+        default: eevee
+      samples:
+        description: 'Sampel render (eevee 16-64, cycles 16-48)'
+        type: string
+        default: '24'
+
+env:
+  BLENDER_VERSION: '4.2.3'
+  BLENDER_MINOR: '4.2'
 
 jobs:
-  plan:
-    name: Rencana pembagian frame
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      duration: ${{ steps.plan.outputs.duration }}
+  prep:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Ekstrak zip bila proyek diunggah sebagai zip
-        run: |
-          if [ ! -f render/render.py ]; then
-            Z=$(find . -maxdepth 3 -name "*.zip" | head -n 1 || true)
-            if [ -n "$Z" ]; then mkdir -p _x && unzip -oq "$Z" -d _x; fi
-          fi
-          R=$(find . -maxdepth 4 -path "*/render/render.py" | head -n 1 || true)
-          if [ -z "$R" ]; then echo "::error::render/render.py tidak ditemukan. Ekstrak zip dulu lalu unggah isinya."; exit 1; fi
-          echo "ROOT=$(dirname $(dirname $R))" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Pasang dependensi
-        run: pip install -r "$ROOT/requirements.txt"
-
-      - name: Hitung 8 bagian
-        id: plan
-        working-directory: ${{ env.ROOT }}
-        run: python render/plan.py --story "${{ github.event.inputs.story || 'story/story.json' }}" --fps "${{ github.event.inputs.fps || '30' }}" --fast "${{ github.event.inputs.uji_cepat || 'false' }}"
-
-  render:
-    name: Render bagian ${{ matrix.part }}
-    needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: true
-      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Cari akar proyek (dan ekstrak zip bila perlu)
-        run: |
-          if [ ! -f render/render.py ]; then
-            Z=$(find . -maxdepth 3 -name "*.zip" | head -n 1 || true)
-            if [ -n "$Z" ]; then mkdir -p _x && unzip -oq "$Z" -d _x; fi
-          fi
-          R=$(find . -maxdepth 4 -path "*/render/render.py" | head -n 1 || true)
-          echo "ROOT=$(dirname $(dirname $R))" >> "$GITHUB_ENV"
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: "**/requirements.txt"
-
-      - name: Pasang ffmpeg dan dependensi
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-          pip install -r "$ROOT/requirements.txt"
-
-      - name: Render frame ${{ matrix.range }}
-        working-directory: ${{ env.ROOT }}
-        run: |
-          python render/render.py \
-            --story "${{ github.event.inputs.story || 'story/story.json' }}" \
-            --res "${{ github.event.inputs.resolusi || '1080' }}" \
-            --fps "${{ github.event.inputs.fps || '30' }}" \
-            --blur "${{ github.event.inputs.blur || '4' }}" \
-            --range "${{ matrix.range }}" --part "${{ matrix.part }}" --out out
-
+      - name: Pasang ffmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Sesuaikan timeline ke voice over
+        run: python3 tools/retime.py --root . --out build
       - uses: actions/upload-artifact@v4
         with:
-          name: part-${{ matrix.part }}
-          path: ${{ env.ROOT }}/out/part_*.mp4
+          name: build
+          path: build/
+          if-no-files-found: error
+
+  render:
+    needs: prep
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build
+      - uses: actions/cache@v4
+        id: bcache
+        with:
+          path: blender-dist
+          key: blender-${{ env.BLENDER_VERSION }}-linux
+      - name: Pasang Blender dan dependensi
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq xvfb ffmpeg libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 \
+            libxi6 libxkbcommon0 libxxf86vm1 libxfixes3 libxrender1 libsm6 libglu1-mesa
+          if [ ! -x blender-dist/blender ]; then
+            mkdir -p blender-dist
+            curl -fL --retry 3 "https://download.blender.org/release/Blender${BLENDER_MINOR}/blender-${BLENDER_VERSION}-linux-x64.tar.xz" \
+              | tar -xJ -C blender-dist --strip-components=1
+          fi
+          ./blender-dist/blender --version | head -n 1
+      - name: Render shard ${{ matrix.shard }}
+        env:
+          LIBGL_ALWAYS_SOFTWARE: '1'
+          GALLIUM_DRIVER: llvmpipe
+          MESA_GL_VERSION_OVERRIDE: '4.5'
+          MESA_GLSL_VERSION_OVERRIDE: '450'
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24" ./blender-dist/blender -b --factory-startup \
+            --gpu-backend opengl -noaudio -P tools/render_shard.py -- \
+            --root "$PWD" --shots build/shots.json --shard ${{ matrix.shard }} --of 8 \
+            --res ${{ inputs.resolution }} --fps ${{ inputs.fps }} \
+            --engine ${{ inputs.engine }} --samples ${{ inputs.samples }} \
+            ${{ inputs.mode == 'test_frame' && '--test' || '' }}
+      - name: Unggah klip
+        if: ${{ inputs.mode == 'full' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: clips-${{ matrix.shard }}
+          path: out/clips/*.mp4
+          if-no-files-found: error
+          retention-days: 3
+      - name: Unggah frame tes
+        if: ${{ inputs.mode == 'test_frame' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-${{ matrix.shard }}
+          path: out/test/*.png
           if-no-files-found: error
           retention-days: 3
 
-  merge:
-    name: Gabung + audio
-    needs: [plan, render]
-    runs-on: ubuntu-latest
+  assemble:
+    needs: render
+    if: ${{ inputs.mode == 'full' }}
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-
-      - name: Cari akar proyek
-        run: |
-          if [ ! -f render/render.py ]; then
-            Z=$(find . -maxdepth 3 -name "*.zip" | head -n 1 || true)
-            if [ -n "$Z" ]; then mkdir -p _x && unzip -oq "$Z" -d _x; fi
-          fi
-          R=$(find . -maxdepth 4 -path "*/render/render.py" | head -n 1 || true)
-          echo "ROOT=$(dirname $(dirname $R))" >> "$GITHUB_ENV"
-
-      - name: Pasang ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-
       - uses: actions/download-artifact@v4
         with:
-          pattern: part-*
-          path: ${{ env.ROOT }}/parts
+          name: build
+          path: build
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: clips-*
           merge-multiple: true
-
-      - name: Gabung bagian dan campur audio
-        working-directory: ${{ env.ROOT }}
-        run: |
-          python3 render/merge.py --parts parts \
-            --story "${{ github.event.inputs.story || 'story/story.json' }}" \
-            --duration "${{ needs.plan.outputs.duration }}" --out out/final.mp4
-
+          path: out/clips
+      - name: Pasang ffmpeg dan font
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
+      - name: Gabung klip, caption, suara
+        run: python3 tools/assemble.py --root . --fps ${{ inputs.fps }} --out out/final.mp4
       - uses: actions/upload-artifact@v4
         with:
-          name: video-final
-          path: ${{ env.ROOT }}/out/final.mp4
+          name: final-video
+          path: out/final.mp4
           if-no-files-found: error
-          
+          retention-days: 14
