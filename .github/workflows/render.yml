@@ -45,20 +45,36 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Compute composition ID and frame ranges
+      - name: Auto-locate project and compute frame ranges
         id: plan
         run: |
           set -e
+          if [ ! -f "package.json" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              mkdir -p _extracted
+              unzip -oq "$ZIP_FILE" -d _extracted
+            fi
+          fi
+          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
+          if [ -z "$PKG_PATH" ]; then
+            echo "::error::package.json tidak ditemukan. Upload file proyek atau .zip ke repo."
+            exit 1
+          fi
+          PROJ_DIR=$(dirname "$PKG_PATH")
           RES="${{ github.event.inputs.resolution || '1080p' }}"
           FPS="${{ github.event.inputs.fps || '30' }}"
           CHUNKS="${{ github.event.inputs.chunks || '10' }}"
-          python3 - "$RES" "$FPS" "$CHUNKS" <<'PY'
+          python3 - "$PROJ_DIR" "$RES" "$FPS" "$CHUNKS" <<'PY'
           import json, math, os, re, sys
-          res, fps, chunks = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          proj, res, fps, chunks = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
           comp_id = f"TokenListrik{res}{fps}"
-          timings_ts = open("src/timings.ts", encoding="utf-8").read()
-          m = re.search(r"AUDIO_DURATION_SEC\s*=\s*([0-9.]+)", timings_ts)
-          dur_sec = float(m.group(1)) if m else 69.0
+          timings_path = os.path.join(proj, "src", "timings.ts")
+          dur_sec = 69.0
+          if os.path.exists(timings_path):
+              m = re.search(r"AUDIO_DURATION_SEC\s*=\s*([0-9.]+)", open(timings_path, encoding="utf-8").read())
+              if m:
+                  dur_sec = float(m.group(1))
           total = math.ceil(dur_sec * fps)
           inc = []
           for i in range(chunks):
@@ -72,7 +88,7 @@ jobs:
               f.write(f"comp_id={comp_id}\n")
               f.write(f"chunk_count={len(inc)}\n")
               f.write(f"label={res}_{fps}fps\n")
-          print(f"Planned {len(inc)} parallel jobs for {comp_id} ({total} frames @ {fps}fps)")
+          print(f"Planned {len(inc)} parallel jobs for {comp_id} in {proj} ({total} frames @ {fps}fps)")
           PY
 
   render-parts:
@@ -87,11 +103,28 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Auto-locate project directory
+        id: locate
+        run: |
+          set -e
+          if [ ! -f "package.json" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              mkdir -p _extracted
+              unzip -oq "$ZIP_FILE" -d _extracted
+            fi
+          fi
+          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
+          if [ -z "$PKG_PATH" ]; then
+            echo "::error::package.json tidak ditemukan."
+            exit 1
+          fi
+          echo "dir=$(dirname "$PKG_PATH")" >> "$GITHUB_OUTPUT"
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: "npm"
 
       - name: Install Chromium & Mesa software WebGL deps
         run: |
@@ -104,12 +137,15 @@ jobs:
           sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
 
       - name: Install npm dependencies
+        working-directory: ${{ steps.locate.outputs.dir }}
         run: npm install --legacy-peer-deps
 
       - name: Ensure Remotion Headless Chrome
+        working-directory: ${{ steps.locate.outputs.dir }}
         run: npx remotion browser ensure
 
       - name: Render chunk ${{ matrix.part }} (frames ${{ matrix.range }})
+        working-directory: ${{ steps.locate.outputs.dir }}
         run: |
           mkdir -p out
           npx remotion render src/index.ts "${{ needs.plan.outputs.comp_id }}" out/part_${{ matrix.part }}.mp4 \
@@ -128,7 +164,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: render-part-${{ matrix.part }}
-          path: out/part_${{ matrix.part }}.mp4
+          path: ${{ steps.locate.outputs.dir }}/out/part_${{ matrix.part }}.mp4
           retention-days: 3
 
   merge-final:
@@ -138,6 +174,24 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Locate master audio
+        id: locate
+        run: |
+          set -e
+          if [ ! -f "public/final_audio.mp3" ]; then
+            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              mkdir -p _extracted
+              unzip -oq "$ZIP_FILE" -d _extracted
+            fi
+          fi
+          AUDIO_PATH=$(find . -maxdepth 4 -path "*/public/final_audio.mp3" | head -n 1 || true)
+          if [ -z "$AUDIO_PATH" ]; then
+            echo "::error::public/final_audio.mp3 tidak ditemukan."
+            exit 1
+          fi
+          echo "audio=$AUDIO_PATH" >> "$GITHUB_OUTPUT"
 
       - name: Download all rendered chunks
         uses: actions/download-artifact@v4
@@ -161,7 +215,7 @@ jobs:
           mkdir -p final
           OUT_NAME="${{ needs.plan.outputs.comp_id }}.mp4"
           ffmpeg -y -f concat -safe 0 -i concat.txt \
-            -i "public/final_audio.mp3" \
+            -i "${{ steps.locate.outputs.audio }}" \
             -c:v copy \
             -c:a aac -b:a 192k \
             -movflags +faststart \
