@@ -1,206 +1,178 @@
-name: render
+name: Render Kartun 3D Absurd Shorts (8+ Parallel Jobs)
 
 on:
   workflow_dispatch:
     inputs:
-      mode:
-        description: 'test_frame = 1 frame per shot (cek tampilan), full = render penuh'
-        type: choice
-        options: [test_frame, full]
-        default: test_frame
       resolution:
-        description: 'Tinggi video (720 = 720x1280, 1080 = 1080x1920)'
+        description: "Output resolution (9:16 vertical)"
+        required: true
+        default: "1080p"
         type: choice
-        options: ['720', '1080']
-        default: '720'
+        options:
+          - "1080p"
+          - "720p"
       fps:
+        description: "Frame rate (30 or 60 fps)"
+        required: true
+        default: "30"
         type: choice
-        options: ['30', '60']
-        default: '30'
-      engine:
-        description: 'eevee (cepat) atau cycles (lambat, cadangan jika EEVEE gagal)'
+        options:
+          - "30"
+          - "60"
+      chunks:
+        description: "Parallel render jobs (8, 10, 12, or 16)"
+        required: true
+        default: "10"
         type: choice
-        options: [eevee, cycles]
-        default: eevee
-      samples:
-        description: 'Sampel render (eevee 16-64, cycles 16-48)'
-        type: string
-        default: '24'
-
-env:
-  BLENDER_VERSION: '4.2.3'
-  BLENDER_MINOR: '4.2'
+        options:
+          - "8"
+          - "10"
+          - "12"
+          - "16"
+  push:
+    branches: [ main, master ]
 
 jobs:
-  prep:
-    runs-on: ubuntu-24.04
+  plan:
+    name: Plan Resolution, FPS & Parallel Frame Chunks
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      comp_id: ${{ steps.plan.outputs.comp_id }}
+      chunk_count: ${{ steps.plan.outputs.chunk_count }}
+      label: ${{ steps.plan.outputs.label }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Ekstrak zip (jika repo hanya berisi file zip)
-        run: |
-          if [ ! -f tools/retime.py ]; then
-            Z=$(ls ./*.zip | head -n 1)
-            unzip -q -o "$Z" -d _z
-            if [ -d _z/stickman-shorts ]; then cp -a _z/stickman-shorts/. . ; else cp -a _z/. . ; fi
-          fi
-      - name: Pasang ffmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-      - name: Sesuaikan timeline ke voice over
-        run: python3 tools/retime.py --root . --out build
-      - uses: actions/upload-artifact@v4
-        with:
-          name: build
-          path: build/
-          if-no-files-found: error
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-  blender:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/cache@v4
-        with:
-          path: blender-dist
-          key: blender-${{ env.BLENDER_VERSION }}-linux
-      - name: Unduh Blender (sekali saja, dengan retry dan mirror)
+      - name: Compute composition ID and frame ranges
+        id: plan
         run: |
-          set -u
-          F="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
-          mkdir -p blender-dist
-          [ -x blender-dist/blender ] && { echo "Blender sudah ada di cache"; exit 0; }
-          for attempt in 1 2 3 4 5; do
-            for base in "https://download.blender.org/release/Blender${BLENDER_MINOR}" \
-                        "https://mirror.clarkson.edu/blender/release/Blender${BLENDER_MINOR}" \
-                        "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_MINOR}" \
-                        "https://mirrors.ocf.berkeley.edu/blender/release/Blender${BLENDER_MINOR}"; do
-              echo "coba $base (percobaan $attempt)"
-              if curl -fL --connect-timeout 15 --max-time 300 --retry 2 -A "Mozilla/5.0" -o "/tmp/$F" "$base/$F" && tar -tJf "/tmp/$F" > /dev/null 2>&1; then
-                tar -xJf "/tmp/$F" -C blender-dist --strip-components=1
-                rm -f "/tmp/$F"
-                exit 0
-              fi
-              rm -f "/tmp/$F"
-            done
-            sleep $((attempt * 15 + RANDOM % 20))
-          done
-          echo "Gagal mengunduh Blender dari semua sumber"
-          exit 1
+          set -e
+          RES="${{ github.event.inputs.resolution || '1080p' }}"
+          FPS="${{ github.event.inputs.fps || '30' }}"
+          CHUNKS="${{ github.event.inputs.chunks || '10' }}"
+          python3 - "$RES" "$FPS" "$CHUNKS" <<'PY'
+          import json, math, os, re, sys
+          res, fps, chunks = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+          comp_id = f"TokenListrik{res}{fps}"
+          timings_ts = open("src/timings.ts", encoding="utf-8").read()
+          m = re.search(r"AUDIO_DURATION_SEC\s*=\s*([0-9.]+)", timings_ts)
+          dur_sec = float(m.group(1)) if m else 69.0
+          total = math.ceil(dur_sec * fps)
+          inc = []
+          for i in range(chunks):
+              s = (i * total) // chunks
+              e = ((i + 1) * total) // chunks - 1
+              if s <= e:
+                  inc.append({"part": str(i), "range": f"{s}-{e}"})
+          out = os.environ["GITHUB_OUTPUT"]
+          with open(out, "a") as f:
+              f.write(f"matrix={json.dumps({'include': inc})}\n")
+              f.write(f"comp_id={comp_id}\n")
+              f.write(f"chunk_count={len(inc)}\n")
+              f.write(f"label={res}_{fps}fps\n")
+          print(f"Planned {len(inc)} parallel jobs for {comp_id} ({total} frames @ {fps}fps)")
+          PY
 
-  render:
-    needs: [prep, blender]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 360
+  render-parts:
+    name: Render Part ${{ matrix.part }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+      fail-fast: true
+      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v4
-      - name: Ekstrak zip (jika repo hanya berisi file zip)
-        run: |
-          if [ ! -f tools/retime.py ]; then
-            Z=$(ls ./*.zip | head -n 1)
-            unzip -q -o "$Z" -d _z
-            if [ -d _z/stickman-shorts ]; then cp -a _z/stickman-shorts/. . ; else cp -a _z/. . ; fi
-          fi
-      - uses: actions/download-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
         with:
-          name: build
-          path: build
-      - uses: actions/cache/restore@v4
-        id: bcache
-        with:
-          path: blender-dist
-          key: blender-${{ env.BLENDER_VERSION }}-linux
-      - name: Pasang dependensi
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install Chromium & Mesa software WebGL deps
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq xvfb ffmpeg libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 \
-            libxi6 libxkbcommon0 libxxf86vm1 libxfixes3 libxrender1 libsm6 libglu1-mesa
-      - name: Pastikan Blender ada (cadangan jika cache hilang)
+          sudo apt-get update
+          sudo apt-get install -y \
+            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libgbm1 libpango-1.0-0 libcairo2 libgl1-mesa-dri libegl1 libgles2 \
+            libvulkan1 mesa-vulkan-drivers
+          sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
+
+      - name: Install npm dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Ensure Remotion Headless Chrome
+        run: npx remotion browser ensure
+
+      - name: Render chunk ${{ matrix.part }} (frames ${{ matrix.range }})
         run: |
-          set -u
-          F="blender-${BLENDER_VERSION}-linux-x64.tar.xz"
-          mkdir -p blender-dist
-          [ -x blender-dist/blender ] && { echo "Blender sudah ada di cache"; exit 0; }
-          for attempt in 1 2 3 4 5; do
-            for base in "https://download.blender.org/release/Blender${BLENDER_MINOR}" \
-                        "https://mirror.clarkson.edu/blender/release/Blender${BLENDER_MINOR}" \
-                        "https://ftp.nluug.nl/pub/graphics/blender/release/Blender${BLENDER_MINOR}" \
-                        "https://mirrors.ocf.berkeley.edu/blender/release/Blender${BLENDER_MINOR}"; do
-              echo "coba $base (percobaan $attempt)"
-              if curl -fL --connect-timeout 15 --max-time 300 --retry 2 -A "Mozilla/5.0" -o "/tmp/$F" "$base/$F" && tar -tJf "/tmp/$F" > /dev/null 2>&1; then
-                tar -xJf "/tmp/$F" -C blender-dist --strip-components=1
-                rm -f "/tmp/$F"
-                exit 0
-              fi
-              rm -f "/tmp/$F"
-            done
-            sleep $((attempt * 15 + RANDOM % 20))
-          done
-          echo "Gagal mengunduh Blender dari semua sumber"
-          exit 1
-          
-      - name: Cek versi Blender
-        run: ./blender-dist/blender --version | head -n 1
-      - name: Render shard ${{ matrix.shard }}
-        env:
-          LIBGL_ALWAYS_SOFTWARE: '1'
-          GALLIUM_DRIVER: llvmpipe
-          MESA_GL_VERSION_OVERRIDE: '4.5'
-          MESA_GLSL_VERSION_OVERRIDE: '450'
-        run: |
-          xvfb-run -a -s "-screen 0 1280x1024x24" ./blender-dist/blender -b --factory-startup \
-            --gpu-backend opengl -noaudio -P tools/render_shard.py -- \
-            --root "$PWD" --shots build/shots.json --shard ${{ matrix.shard }} --of 20 \
-            --res ${{ inputs.resolution }} --fps ${{ inputs.fps }} \
-            --engine ${{ inputs.engine }} --samples ${{ inputs.samples }} \
-            ${{ inputs.mode == 'test_frame' && '--test' || '' }}
-      - name: Unggah klip
-        if: ${{ inputs.mode == 'full' }}
+          mkdir -p out
+          npx remotion render src/index.ts "${{ needs.plan.outputs.comp_id }}" out/part_${{ matrix.part }}.mp4 \
+            --frames=${{ matrix.range }} \
+            --gl=swangle \
+            --chromium-flags='{"enable-unsafe-swiftshader":true,"ignore-gpu-blocklist":true}' \
+            --muted \
+            --codec=h264 \
+            --crf=18 \
+            --pixel-format=yuv420p \
+            --jpeg-quality=90 \
+            --concurrency=2 \
+            --timeout=180000
+
+      - name: Upload chunk ${{ matrix.part }}
         uses: actions/upload-artifact@v4
         with:
-          name: clips-${{ matrix.shard }}
-          path: out/clips/*.mp4
-          if-no-files-found: error
-          retention-days: 3
-      - name: Unggah frame tes
-        if: ${{ inputs.mode == 'test_frame' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: test-${{ matrix.shard }}
-          path: out/test/*.png
-          if-no-files-found: error
+          name: render-part-${{ matrix.part }}
+          path: out/part_${{ matrix.part }}.mp4
           retention-days: 3
 
-  assemble:
-    needs: render
-    if: ${{ inputs.mode == 'full' }}
-    runs-on: ubuntu-24.04
+  merge-final:
+    name: Stitch Final Video + Master Audio
+    needs: [plan, render-parts]
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - name: Ekstrak zip (jika repo hanya berisi file zip)
-        run: |
-          if [ ! -f tools/retime.py ]; then
-            Z=$(ls ./*.zip | head -n 1)
-            unzip -q -o "$Z" -d _z
-            if [ -d _z/stickman-shorts ]; then cp -a _z/stickman-shorts/. . ; else cp -a _z/. . ; fi
-          fi
-      - uses: actions/download-artifact@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download all rendered chunks
+        uses: actions/download-artifact@v4
         with:
-          name: build
-          path: build
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: clips-*
+          pattern: render-part-*
+          path: chunks
           merge-multiple: true
-          path: out/clips
-      - name: Pasang ffmpeg dan font
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-dejavu-core
-      - name: Gabung klip, caption, suara
-        run: python3 tools/assemble.py --root . --fps ${{ inputs.fps }} --out out/final.mp4
-      - uses: actions/upload-artifact@v4
+
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Concat chunks & mux unbroken master audio
+        run: |
+          COUNT="${{ needs.plan.outputs.chunk_count }}"
+          : > concat.txt
+          for i in $(seq 0 $((COUNT - 1))); do
+            printf "file '%s'\n" "$PWD/chunks/part_${i}.mp4" >> concat.txt
+          done
+          mkdir -p final
+          OUT_NAME="${{ needs.plan.outputs.comp_id }}.mp4"
+          ffmpeg -y -f concat -safe 0 -i concat.txt \
+            -i "public/final_audio.mp3" \
+            -c:v copy \
+            -c:a aac -b:a 192k \
+            -movflags +faststart \
+            -shortest \
+            "final/${OUT_NAME}"
+          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 "final/${OUT_NAME}"
+
+      - name: Upload Final MP4 Artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: final-video
-          path: out/final.mp4
-          if-no-files-found: error
+          name: ${{ needs.plan.outputs.comp_id }}
+          path: final/${{ needs.plan.outputs.comp_id }}.mp4
           retention-days: 14
           
