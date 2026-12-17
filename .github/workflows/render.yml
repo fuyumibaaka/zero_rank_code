@@ -44,9 +44,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - name: Install Blender & UnityPy
+            - name: Install Blender & UnityPy
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq blender
+          sudo apt-get update -qq && sudo apt-get install -y -qq blender python3-numpy python3-pil
           pip install -q UnityPy==1.10.18 pillow numpy
       - name: Auto-Rig 3D Makima -> Exact 36 Aamon Bones
         run: |
