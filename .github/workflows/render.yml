@@ -1,232 +1,39 @@
-name: Render Kartun 3D Absurd Shorts (8+ Parallel Jobs)
+name: Render Makima 3D
 
 on:
   workflow_dispatch:
-    inputs:
-      resolution:
-        description: "Output resolution (9:16 vertical)"
-        required: true
-        default: "1080p"
-        type: choice
-        options:
-          - "1080p"
-          - "720p"
-      fps:
-        description: "Frame rate (30 or 60 fps)"
-        required: true
-        default: "30"
-        type: choice
-        options:
-          - "30"
-          - "60"
-      chunks:
-        description: "Parallel render jobs (8, 10, 12, or 16)"
-        required: true
-        default: "10"
-        type: choice
-        options:
-          - "8"
-          - "10"
-          - "12"
-          - "16"
   push:
-    branches: [ main, master ]
+    paths:
+      - "blender/**"
+      - ".github/workflows/render.yml"
 
 jobs:
-  plan:
-    name: Plan Resolution, FPS & Parallel Frame Chunks
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.plan.outputs.matrix }}
-      comp_id: ${{ steps.plan.outputs.comp_id }}
-      chunk_count: ${{ steps.plan.outputs.chunk_count }}
-      label: ${{ steps.plan.outputs.label }}
+  render:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Auto-locate project and compute frame ranges
-        id: plan
-        run: |
-          set -e
-          if [ ! -f "package.json" ]; then
-            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              mkdir -p _extracted
-              unzip -oq "$ZIP_FILE" -d _extracted
-            fi
-          fi
-          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
-          if [ -z "$PKG_PATH" ]; then
-            echo "::error::package.json tidak ditemukan. Upload file proyek atau .zip ke repo."
-            exit 1
-          fi
-          PROJ_DIR=$(dirname "$PKG_PATH")
-          RES="${{ github.event.inputs.resolution || '1080p' }}"
-          FPS="${{ github.event.inputs.fps || '30' }}"
-          CHUNKS="${{ github.event.inputs.chunks || '10' }}"
-          python3 - "$PROJ_DIR" "$RES" "$FPS" "$CHUNKS" <<'PY'
-          import json, math, os, re, sys
-          proj, res, fps, chunks = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-          comp_id = f"TokenListrik{res}{fps}"
-          timings_path = os.path.join(proj, "src", "timings.ts")
-          dur_sec = 69.0
-          if os.path.exists(timings_path):
-              m = re.search(r"AUDIO_DURATION_SEC\s*=\s*([0-9.]+)", open(timings_path, encoding="utf-8").read())
-              if m:
-                  dur_sec = float(m.group(1))
-          total = math.ceil(dur_sec * fps)
-          inc = []
-          for i in range(chunks):
-              s = (i * total) // chunks
-              e = ((i + 1) * total) // chunks - 1
-              if s <= e:
-                  inc.append({"part": str(i), "range": f"{s}-{e}"})
-          out = os.environ["GITHUB_OUTPUT"]
-          with open(out, "a") as f:
-              f.write(f"matrix={json.dumps({'include': inc})}\n")
-              f.write(f"comp_id={comp_id}\n")
-              f.write(f"chunk_count={len(inc)}\n")
-              f.write(f"label={res}_{fps}fps\n")
-          print(f"Planned {len(inc)} parallel jobs for {comp_id} in {proj} ({total} frames @ {fps}fps)")
-          PY
-
-  render-parts:
-    name: Render Part ${{ matrix.part }}
-    needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: true
-      matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Auto-locate project directory
-        id: locate
-        run: |
-          set -e
-          if [ ! -f "package.json" ]; then
-            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              mkdir -p _extracted
-              unzip -oq "$ZIP_FILE" -d _extracted
-            fi
-          fi
-          PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
-          if [ -z "$PKG_PATH" ]; then
-            echo "::error::package.json tidak ditemukan."
-            exit 1
-          fi
-          echo "dir=$(dirname "$PKG_PATH")" >> "$GITHUB_OUTPUT"
-
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Install Chromium & Mesa software WebGL deps
+      - name: Install Blender and FFmpeg
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
-            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
-            libgbm1 libpango-1.0-0 libcairo2 libgl1-mesa-dri libegl1 libgles2 \
-            libvulkan1 mesa-vulkan-drivers
-          sudo apt-get install -y libasound2t64 || sudo apt-get install -y libasound2 || true
+          sudo apt-get install -y blender ffmpeg
 
-      - name: Install npm dependencies
-        working-directory: ${{ steps.locate.outputs.dir }}
-        run: npm install --legacy-peer-deps
-
-      - name: Ensure Remotion Headless Chrome
-        working-directory: ${{ steps.locate.outputs.dir }}
-        run: npx remotion browser ensure
-
-      - name: Render chunk ${{ matrix.part }} (frames ${{ matrix.range }})
-        working-directory: ${{ steps.locate.outputs.dir }}
+      - name: Build, rig, animate and render
         run: |
-          mkdir -p out
-          npx remotion render src/index.ts "${{ needs.plan.outputs.comp_id }}" out/part_${{ matrix.part }}.mp4 \
-            --frames=${{ matrix.range }} \
-            --gl=swangle \
-            --chromium-flags='{"enable-unsafe-swiftshader":true,"ignore-gpu-blocklist":true}' \
-            --muted \
-            --codec=h264 \
-            --crf=18 \
-            --pixel-format=yuv420p \
-            --jpeg-quality=90 \
-            --concurrency=2 \
-            --timeout=180000
+          mkdir -p output
+          blender --background --factory-startup --python blender/build_makima.py
 
-      - name: Upload chunk ${{ matrix.part }}
+      - name: Upload Unity-ready assets
         uses: actions/upload-artifact@v4
         with:
-          name: render-part-${{ matrix.part }}
-          path: ${{ steps.locate.outputs.dir }}/out/part_${{ matrix.part }}.mp4
-          retention-days: 3
-
-  merge-final:
-    name: Stitch Final Video + Master Audio
-    needs: [plan, render-parts]
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Locate master audio
-        id: locate
-        run: |
-          set -e
-          if [ ! -f "public/final_audio.mp3" ]; then
-            ZIP_FILE=$(find . -maxdepth 3 -type f -name "*.zip" | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              mkdir -p _extracted
-              unzip -oq "$ZIP_FILE" -d _extracted
-            fi
-          fi
-          AUDIO_PATH=$(find . -maxdepth 4 -path "*/public/final_audio.mp3" | head -n 1 || true)
-          if [ -z "$AUDIO_PATH" ]; then
-            echo "::error::public/final_audio.mp3 tidak ditemukan."
-            exit 1
-          fi
-          echo "audio=$AUDIO_PATH" >> "$GITHUB_OUTPUT"
-
-      - name: Download all rendered chunks
-        uses: actions/download-artifact@v4
-        with:
-          pattern: render-part-*
-          path: chunks
-          merge-multiple: true
-
-      - name: Install FFmpeg
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
-
-      - name: Concat chunks & mux unbroken master audio
-        run: |
-          COUNT="${{ needs.plan.outputs.chunk_count }}"
-          : > concat.txt
-          for i in $(seq 0 $((COUNT - 1))); do
-            printf "file '%s'\n" "$PWD/chunks/part_${i}.mp4" >> concat.txt
-          done
-          mkdir -p final
-          OUT_NAME="${{ needs.plan.outputs.comp_id }}.mp4"
-          ffmpeg -y -f concat -safe 0 -i concat.txt \
-            -i "${{ steps.locate.outputs.audio }}" \
-            -c:v copy \
-            -c:a aac -b:a 192k \
-            -movflags +faststart \
-            -shortest \
-            "final/${OUT_NAME}"
-          ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 "final/${OUT_NAME}"
-
-      - name: Upload Final MP4 Artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ needs.plan.outputs.comp_id }}
-          path: final/${{ needs.plan.outputs.comp_id }}.mp4
+          name: makima-3d-unity-assets
+          path: |
+            output/Makima_GameStyle.blend
+            output/Makima_Rigged.fbx
+            output/Makima_Idle_Preview.mp4
+            output/README_IMPORT.txt
+          if-no-files-found: error
           retention-days: 14
           
