@@ -4,18 +4,19 @@ on:
   workflow_dispatch:
 
 jobs:
-  requestManualActivationFile:
+  create-alf:
     runs-on: ubuntu-latest
+    container:
+      image: unityci/editor:ubuntu-2019.4.33f1-base-1
     steps:
-      - name: Request Unity Activation File (.alf)
-        id: getManualLicenseFile
-        uses: game-ci/unity-request-activation-file@v2
-        with:
-          unityVersion: 2019.4.33f1
-
-      - name: Upload .alf Activation File
+      - name: Generate Manual Activation File (.alf)
+        run: |
+          xvfb-run --auto-servernum --server-args='-screen 0 640x480x24' \
+            /opt/unity/Editor/Unity -batchmode -nographics -logFile - -createManualActivationFile || true
+          ls -lh *.alf
+      - name: Upload .alf Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Unity_v2019.4.33f1.alf
-          path: ${{ steps.getManualLicenseFile.outputs.filePath }}
+          path: "*.alf"
           retention-days: 7
