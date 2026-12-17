@@ -1,0 +1,21 @@
+name: 1. Request Unity 2019.4.33f1 License (.alf)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  requestManualActivationFile:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Request Unity Activation File (.alf)
+        id: getManualLicenseFile
+        uses: game-ci/unity-request-activation-file@v2
+        with:
+          unityVersion: 2019.4.33f1
+
+      - name: Upload .alf Activation File
+        uses: actions/upload-artifact@v4
+        with:
+          name: Unity_v2019.4.33f1.alf
+          path: ${{ steps.getManualLicenseFile.outputs.filePath }}
+          retention-days: 7
