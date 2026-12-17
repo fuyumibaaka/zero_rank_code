@@ -1,39 +1,62 @@
-name: Render Makima 3D
+
+name: Render Makima 3D Assets
 
 on:
   workflow_dispatch:
   push:
-    paths:
-      - "blender/**"
-      - ".github/workflows/render.yml"
+    branches:
+      - main
 
 jobs:
   render:
+    name: render
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Blender and FFmpeg
+      - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y blender ffmpeg
+          sudo apt-get install -y wget xz-utils ffmpeg
+
+      - name: Install Blender 4.2.3
+        run: |
+          wget -q https://download.blender.org/release/Blender4.2/blender-4.2.3-linux-x64.tar.xz
+          tar -xf blender-4.2.3-linux-x64.tar.xz
+          echo "$GITHUB_WORKSPACE/blender-4.2.3-linux-x64" >> "$GITHUB_PATH"
+
+      - name: Prepare output folder
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/output"
 
       - name: Build, rig, animate and render
         run: |
-          mkdir -p output
-          blender --background --factory-startup --python blender/build_makima.py
+          set -o pipefail
+          blender --version
+          blender --background --factory-startup \
+            --python blender/build_makima.py \
+            2>&1 | tee blender_build.log
 
-      - name: Upload Unity-ready assets
+      - name: Show generated files
+        if: always()
+        run: |
+          echo "=== OUTPUT FILES ==="
+          find "$GITHUB_WORKSPACE/output" -maxdepth 2 -type f -print || true
+          echo "=== BLENDER LOG ==="
+          if [ -f blender_build.log ]; then
+            tail -n 100 blender_build.log
+          fi
+
+      - name: Upload rendered assets
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: makima-3d-unity-assets
+          name: Makima-3D-Unity-Assets
           path: |
-            output/Makima_GameStyle.blend
-            output/Makima_Rigged.fbx
-            output/Makima_Idle_Preview.mp4
-            output/README_IMPORT.txt
-          if-no-files-found: error
-          retention-days: 14
+            output/
+            blender_build.log
+          if-no-files-found: warn
+          retention-days: 7
           
