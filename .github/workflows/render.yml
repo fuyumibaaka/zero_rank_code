@@ -50,7 +50,7 @@ jobs:
           pip install -q UnityPy==1.10.18 pillow numpy
       - name: Auto-Rig 3D Makima -> Exact 36 Aamon Bones
         run: |
-          blender --background --python scripts/export_rigged_raw.py -- \
+          blender --background --python-exit-code 1 --python scripts/export_rigged_raw.py -- \
             --model models/makima_active.glb \
             --bones-json reference/aamon_smr_36.json \
             --out-npz build/makima_mesh.npz \
