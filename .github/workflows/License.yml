@@ -6,17 +6,17 @@ on:
 jobs:
   create-alf:
     runs-on: ubuntu-latest
-    container:
-      image: unityci/editor:ubuntu-2019.4.33f1-base-1
     steps:
-      - name: Generate Manual Activation File (.alf)
+      - name: Generate Manual Activation File (.alf) via Docker
         run: |
-          xvfb-run --auto-servernum --server-args='-screen 0 640x480x24' \
-            /opt/unity/Editor/Unity -batchmode -nographics -logFile - -createManualActivationFile || true
-          ls -lh *.alf
+          mkdir -p out
+          docker run --rm -v "$PWD/out:/out" -w /out \
+            unityci/editor:ubuntu-2019.4.33f1-base-1 \
+            bash -c "xvfb-run --auto-servernum --server-args='-screen 0 640x480x24' /opt/unity/Editor/Unity -batchmode -nographics -logFile - -createManualActivationFile || true"
+          ls -lh out/*.alf
       - name: Upload .alf Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Unity_v2019.4.33f1.alf
-          path: "*.alf"
+          path: out/*.alf
           retention-days: 7
