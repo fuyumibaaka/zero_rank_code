@@ -16,6 +16,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Check Blender script
+        run: |
+          echo "Checking project files..."
+          pwd
+          ls -la
+          ls -la blender
+          test -f blender/build_makima.py
+
       - name: Install dependencies
         run: |
           sudo apt-get update
