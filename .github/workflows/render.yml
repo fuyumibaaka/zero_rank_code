@@ -1,16 +1,12 @@
-name: Build Makima MLBB Full 3D (Auto-Unzip)
+name: Build Makima MLBB Full 3D (NO UNITY LICENSE!)
 
 on:
   workflow_dispatch:
     inputs:
-      mode:
-        description: "full3d (auto PNG->3D + Unity .unity3d) atau preview_only (tanpa Unity license)"
+      target_tris:
+        description: "Target triangles for 3D Makima in-game (optimal MLBB: 4500)"
         required: false
-        default: "full3d"
-        type: choice
-        options:
-          - full3d
-          - preview_only
+        default: "4500"
 
 jobs:
   generate-3d-makima:
@@ -35,25 +31,9 @@ jobs:
           name: makima-3d-raw
           path: models/makima_active.glb
 
-  rig-3d-parallel:
+  build-unity3d-no-license:
     needs: generate-3d-makima
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        variant:
-          - name: ingame
-            skeleton: reference/skeleton_ingame_57.json
-            tris: 4500
-            out_fbx: hero_Makima_ingame.fbx
-          - name: high
-            skeleton: reference/skeleton_high_154.json
-            tris: 12000
-            out_fbx: hero_Makima_high.fbx
-          - name: extlow
-            skeleton: reference/skeleton_ingame_57.json
-            tris: 2200
-            out_fbx: hero_Makima_extlow.fbx
     steps:
       - uses: actions/checkout@v4
       - run: unzip -oq Makima_MLBB_GitHubActions.zip
@@ -61,77 +41,37 @@ jobs:
         with:
           name: makima-3d-raw
           path: models/
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq blender
-      - run: |
-          blender --background --python scripts/auto_rig_to_aamon.py -- \
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Blender & UnityPy
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq blender
+          pip install -q UnityPy==1.10.18 pillow numpy
+      - name: Auto-Rig 3D Makima -> Exact 36 Aamon Bones
+        run: |
+          blender --background --python scripts/export_rigged_raw.py -- \
             --model models/makima_active.glb \
-            --skeleton "${{ matrix.variant.skeleton }}" \
-            --ref-obj reference/fbx_Aamon_skin06.obj \
-            --out-dir rigged_out \
-            --ingame-tris "${{ matrix.variant.tris }}"
-          cp rigged_out/hero_Makima_ingame.fbx "rigged_out/${{ matrix.variant.out_fbx }}"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rigged-${{ matrix.variant.name }}
-          path: rigged_out/${{ matrix.variant.out_fbx }}
-
-  render-3d-preview:
-    needs: rig-3d-parallel
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: unzip -oq Makima_MLBB_GitHubActions.zip
-      - uses: actions/download-artifact@v4
-        with:
-          name: rigged-ingame
-          path: rigged_out/
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq blender python3-pil
-      - run: |
-          blender --background --python scripts/render_3d_preview.py -- \
-            --model rigged_out/hero_Makima_ingame.fbx \
-            --out preview/makima_3d_4view.png
-      - uses: actions/upload-artifact@v4
-        with:
-          name: makima-3d-preview
-          path: preview/
-
-  build-unity-3d-bundles:
-    if: ${{ inputs.mode != 'preview_only' }}
-    needs: rig-3d-parallel
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: unzip -oq Makima_MLBB_GitHubActions.zip
-      - uses: actions/download-artifact@v4
-        with:
-          name: rigged-ingame
-          path: UnityProject/Assets/MakimaSkin/Models/
-      - uses: actions/download-artifact@v4
-        with:
-          name: rigged-high
-          path: UnityProject/Assets/MakimaSkin/Models/
-      - uses: actions/download-artifact@v4
-        with:
-          name: rigged-extlow
-          path: UnityProject/Assets/MakimaSkin/Models/
-      - uses: game-ci/unity-builder@v4
-        env:
-          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
-          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
-          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
-        with:
-          unityVersion: 2019.4.33f1
-          targetPlatform: Android
-          projectPath: UnityProject
-          buildMethod: MakimaSkin.Editor.MakimaCIBuilder.BuildFromCI
-      - run: |
-          mkdir -p dist/Art/android/h
-          SRC="UnityProject/BuildBundles/Android"
-          [ -f "$SRC/hero_aamon_skin.unity3d" ] && cp "$SRC/hero_aamon_skin.unity3d" "dist/Art/android/h/hero_Aamon_skin.unity3d"
-          [ -f "$SRC/hero_aamon_skin_high_add.unity3d" ] && cp "$SRC/hero_aamon_skin_high_add.unity3d" "dist/Art/android/h/hero_Aamon_skin_high_add.unity3d"
-          [ -f "$SRC/hero_aamon_skin_extlow_add.unity3d" ] && cp "$SRC/hero_aamon_skin_extlow_add.unity3d" "dist/Art/android/h/hero_Aamon_skin_extlow_add.unity3d"
+            --bones-json reference/aamon_smr_36.json \
+            --out-npz build/makima_mesh.npz \
+            --out-tex build/makima_diffuse.png \
+            --target-tris "${{ inputs.target_tris || '4500' }}"
+      - name: Inject Rigged 3D Mesh + HD Texture Directly into hero_Aamon_skin.unity3d (LZ4)
+        run: |
+          python scripts/inject_3d_to_unity3d.py \
+            --template reference/hero_Aamon_skin.unity3d \
+            --mesh-npz build/makima_mesh.npz \
+            --diffuse-png build/makima_diffuse.png \
+            --out dist/Art/android/h/hero_Aamon_skin.unity3d
+          cp dist/Art/android/h/hero_Aamon_skin.unity3d dist/Art/android/h/hero_Aamon_skin_extlow_add.unity3d
           ls -lh dist/Art/android/h/
+      - name: Render 4-View Studio Preview
+        run: |
+          blender --background --python scripts/render_3d_preview.py -- \
+            --model models/makima_active.glb \
+            --out dist/preview/makima_3d_4view.png
       - uses: actions/upload-artifact@v4
         with:
           name: Makima_Aamon_Full3D_MLBB_Ready
           path: dist/
+          retention-days: 30
