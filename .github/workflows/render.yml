@@ -1,49 +1,53 @@
-name: Render Umur Tertukar 3D Shorts (8/16 Parallel Jobs)
+name: Render Nasi Goreng 3D (16:9 Parallel swangle)
 
 on:
   workflow_dispatch:
     inputs:
       resolution:
-        description: "Output resolution (9:16 vertical)"
-        required: true
+        description: "Resolusi video 16:9"
+        required: false
         default: "1080p"
         type: choice
         options:
           - "1080p"
           - "720p"
       fps:
-        description: "Frame rate (30 or 60 fps)"
-        required: true
+        description: "Frame rate"
+        required: false
         default: "30"
         type: choice
         options:
           - "30"
           - "60"
-      chunks:
-        description: "Parallel render jobs (8 or 16)"
-        required: true
-        default: "8"
+      jobs:
+        description: "Jumlah runner paralel (shard)"
+        required: false
+        default: "16"
         type: choice
         options:
           - "8"
           - "16"
-  push:
-    branches: [ main, master ]
+          - "20"
 
 jobs:
   plan:
-    name: Plan Resolution, FPS & Parallel Frame Chunks
+    name: Plan 16:9 Shard Matrix
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
-      comp_id: ${{ steps.plan.outputs.comp_id }}
       chunk_count: ${{ steps.plan.outputs.chunk_count }}
-      label: ${{ steps.plan.outputs.label }}
+      comp_id: ${{ steps.plan.outputs.comp_id }}
+      width: ${{ steps.plan.outputs.width }}
+      height: ${{ steps.plan.outputs.height }}
+      fps: ${{ steps.plan.outputs.fps }}
+      resolution: ${{ steps.plan.outputs.resolution }}
+      concurrency: ${{ steps.plan.outputs.concurrency }}
+      props_json: ${{ steps.plan.outputs.props_json }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-locate project and compute frame ranges
+      - name: Compute exact frame ranges from timings.ts
         id: plan
         run: |
           set -e
@@ -56,52 +60,60 @@ jobs:
           fi
           PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
           if [ -z "$PKG_PATH" ]; then
-            echo "::error::package.json tidak ditemukan. Upload file proyek atau .zip ke repo."
+            echo "::error::package.json tidak ditemukan! Upload isi project atau file .zip."
             exit 1
           fi
           PROJ_DIR=$(dirname "$PKG_PATH")
           RES="${{ github.event.inputs.resolution || '1080p' }}"
           FPS="${{ github.event.inputs.fps || '30' }}"
-          CHUNKS="${{ github.event.inputs.chunks || '8' }}"
+          CHUNKS="${{ github.event.inputs.jobs || '16' }}"
           python3 - "$PROJ_DIR" "$RES" "$FPS" "$CHUNKS" <<'PY'
           import json, math, os, re, sys
-          proj, res, fps, chunks = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-          comp_id = f"UmurTertukar{res}{fps}"
-          timings_path = os.path.join(proj, "src", "timings.ts")
-          dur_sec = 149.83
-          if os.path.exists(timings_path):
-              m = re.search(r"AUDIO_DURATION_SEC\s*=\s*([0-9.]+)", open(timings_path, encoding="utf-8").read())
-              if m:
-                  dur_sec = float(m.group(1))
-          total = math.ceil(dur_sec * fps)
+          proj, res, fps_s, chunks_s = sys.argv[1:5]
+          fps = int(fps_s)
+          chunks = int(chunks_s)
+          width, height = (1280, 720) if res == "720p" else (1920, 1080)
+          timings_ts = open(os.path.join(proj, "src/timings.ts"), encoding="utf-8").read()
+          root_tsx = open(os.path.join(proj, "src/Root.tsx"), encoding="utf-8").read()
+          comp_m = re.search(r'id\s*=\s*["\']([^"\']+)["\']', root_tsx)
+          dur_m = re.search(r'AUDIO_DURATION_SEC\s*=\s*([0-9.]+)', timings_ts)
+          comp_id = comp_m.group(1) if comp_m else "NasiGoreng3D"
+          dur = float(dur_m.group(1)) if dur_m else 346.76
+          total = math.ceil((dur + 0.3) * fps)
           inc = []
           for i in range(chunks):
               s = (i * total) // chunks
               e = ((i + 1) * total) // chunks - 1
               if s <= e:
                   inc.append({"part": str(i), "range": f"{s}-{e}"})
-          out = os.environ["GITHUB_OUTPUT"]
-          with open(out, "a") as f:
+          conc = 1 if (res == "1080p" and fps == 60) else 2
+          props_json = json.dumps({"resolution": res, "fps": fps})
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"matrix={json.dumps({'include': inc})}\n")
-              f.write(f"comp_id={comp_id}\n")
               f.write(f"chunk_count={len(inc)}\n")
-              f.write(f"label={res}_{fps}fps_{chunks}jobs\n")
-          print(f"Planned {len(inc)} parallel jobs for {comp_id} in {proj} ({total} frames @ {fps}fps)")
+              f.write(f"comp_id={comp_id}\n")
+              f.write(f"width={width}\n")
+              f.write(f"height={height}\n")
+              f.write(f"fps={fps}\n")
+              f.write(f"resolution={res}\n")
+              f.write(f"concurrency={conc}\n")
+              f.write(f"props_json={props_json}\n")
+          print(f"Planned {len(inc)} shards | {comp_id} | {width}x{height}@{fps}fps | {total} frames | concurrency={conc}")
           PY
 
   render-parts:
-    name: Render Part ${{ matrix.part }}
+    name: Shard ${{ matrix.part }} (${{ matrix.range }})
     needs: plan
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 240
     strategy:
-      fail-fast: true
+      fail-fast: false
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-locate project directory
+      - name: Locate project directory
         id: locate
         run: |
           set -e
@@ -113,10 +125,6 @@ jobs:
             fi
           fi
           PKG_PATH=$(find . -maxdepth 4 -name "package.json" -not -path "*/node_modules/*" | head -n 1 || true)
-          if [ -z "$PKG_PATH" ]; then
-            echo "::error::package.json tidak ditemukan."
-            exit 1
-          fi
           echo "dir=$(dirname "$PKG_PATH")" >> "$GITHUB_OUTPUT"
 
       - name: Setup Node.js 22
@@ -124,7 +132,7 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install Chromium & Mesa software WebGL deps
+      - name: Install Chromium & Mesa SwiftShader libs
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -142,23 +150,35 @@ jobs:
         working-directory: ${{ steps.locate.outputs.dir }}
         run: npx remotion browser ensure
 
-      - name: Render chunk ${{ matrix.part }} (frames ${{ matrix.range }})
+      - name: Render shard ${{ matrix.part }} (with 2x retry)
         working-directory: ${{ steps.locate.outputs.dir }}
+        env:
+          PROPS_JSON: ${{ needs.plan.outputs.props_json }}
         run: |
           mkdir -p out
-          npx remotion render src/index.ts "${{ needs.plan.outputs.comp_id }}" out/part_${{ matrix.part }}.mp4 \
-            --frames=${{ matrix.range }} \
-            --gl=swangle \
-            --chromium-flags='{"enable-unsafe-swiftshader":true,"ignore-gpu-blocklist":true}' \
-            --muted \
-            --codec=h264 \
-            --crf=18 \
-            --pixel-format=yuv420p \
-            --jpeg-quality=90 \
-            --concurrency=2 \
-            --timeout=180000
+          CMD=(npx remotion render src/index.ts "${{ needs.plan.outputs.comp_id }}" "out/part_${{ matrix.part }}.mp4"
+            --frames="${{ matrix.range }}"
+            --props="$PROPS_JSON"
+            --gl=swangle
+            --chromium-flags='{"enable-unsafe-swiftshader":true,"ignore-gpu-blocklist":true}'
+            --muted
+            --codec=h264
+            --crf=19
+            --pixel-format=yuv420p
+            --jpeg-quality=88
+            --concurrency=${{ needs.plan.outputs.concurrency }}
+            --timeout=240000)
+          for attempt in 1 2; do
+            echo "=== Attempt $attempt for part ${{ matrix.part }} ==="
+            if "${CMD[@]}"; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Shard ${{ matrix.part }} gagal setelah 2 percobaan."
+          exit 1
 
-      - name: Upload chunk ${{ matrix.part }}
+      - name: Upload shard ${{ matrix.part }}
         uses: actions/upload-artifact@v4
         with:
           name: render-part-${{ matrix.part }}
@@ -166,9 +186,10 @@ jobs:
           retention-days: 3
 
   merge-final:
-    name: Stitch Final Video + Master Audio
+    name: Concat Final MP4 + VO/SFX
     needs: [plan, render-parts]
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -186,12 +207,12 @@ jobs:
           fi
           AUDIO_PATH=$(find . -maxdepth 4 -path "*/public/final_audio.mp3" | head -n 1 || true)
           if [ -z "$AUDIO_PATH" ]; then
-            echo "::error::public/final_audio.mp3 tidak ditemukan."
+            echo "::error::public/final_audio.mp3 tidak ditemukan!"
             exit 1
           fi
           echo "audio=$AUDIO_PATH" >> "$GITHUB_OUTPUT"
 
-      - name: Download all rendered chunks
+      - name: Download all rendered shards
         uses: actions/download-artifact@v4
         with:
           pattern: render-part-*
@@ -203,15 +224,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ffmpeg
 
-      - name: Concat chunks & mux unbroken master audio
+      - name: Concat shards & mux VO+SFX
         run: |
           COUNT="${{ needs.plan.outputs.chunk_count }}"
           : > concat.txt
           for i in $(seq 0 $((COUNT - 1))); do
-            printf "file '%s'\n" "$PWD/chunks/part_${i}.mp4" >> concat.txt
+            FILE="$PWD/chunks/part_${i}.mp4"
+            if [ ! -f "$FILE" ]; then
+              echo "::error::Shard hilang: $FILE"
+              exit 1
+            fi
+            printf "file '%s'\n" "$FILE" >> concat.txt
           done
           mkdir -p final
-          OUT_NAME="${{ needs.plan.outputs.comp_id }}.mp4"
+          OUT_NAME="${{ needs.plan.outputs.comp_id }}_${{ needs.plan.outputs.resolution }}_${{ needs.plan.outputs.fps }}fps.mp4"
           ffmpeg -y -f concat -safe 0 -i concat.txt \
             -i "${{ steps.locate.outputs.audio }}" \
             -c:v copy \
@@ -221,9 +247,9 @@ jobs:
             "final/${OUT_NAME}"
           ffprobe -v error -show_entries format=duration,size:stream=codec_name,width,height,r_frame_rate -of default=noprint_wrappers=1 "final/${OUT_NAME}"
 
-      - name: Upload Final MP4 Artifact
+      - name: Upload Final MP4
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ needs.plan.outputs.comp_id }}
-          path: final/${{ needs.plan.outputs.comp_id }}.mp4
+          name: ${{ needs.plan.outputs.comp_id }}_${{ needs.plan.outputs.resolution }}_${{ needs.plan.outputs.fps }}fps
+          path: final/${{ needs.plan.outputs.comp_id }}_${{ needs.plan.outputs.resolution }}_${{ needs.plan.outputs.fps }}fps.mp4
           retention-days: 14
