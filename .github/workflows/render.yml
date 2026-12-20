@@ -1,4 +1,4 @@
-name: Render Baterai Sosial 3D Shorts (8/16 Parallel Jobs)
+name: Render Umur Tertukar 3D Shorts (8/16 Parallel Jobs)
 
 on:
   workflow_dispatch:
@@ -66,9 +66,9 @@ jobs:
           python3 - "$PROJ_DIR" "$RES" "$FPS" "$CHUNKS" <<'PY'
           import json, math, os, re, sys
           proj, res, fps, chunks = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-          comp_id = f"BateraiSosial{res}{fps}"
+          comp_id = f"UmurTertukar{res}{fps}"
           timings_path = os.path.join(proj, "src", "timings.ts")
-          dur_sec = 132.56
+          dur_sec = 149.83
           if os.path.exists(timings_path):
               m = re.search(r"AUDIO_DURATION_SEC\s*=\s*([0-9.]+)", open(timings_path, encoding="utf-8").read())
               if m:
