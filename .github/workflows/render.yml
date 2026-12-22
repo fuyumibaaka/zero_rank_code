@@ -13,6 +13,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Unpack AkirakuAgent-src.zip if uploaded as zip
+        run: |
+          if [ ! -f pubspec.yaml ]; then
+            if [ -f AkirakuAgent-src.zip ]; then
+              echo "Unzipping AkirakuAgent-src.zip..."
+              unzip -o AkirakuAgent-src.zip -d .
+            else
+              FOUND_PUBSPEC=$(find . -maxdepth 3 -name pubspec.yaml | head -n 1)
+              if [ -n "$FOUND_PUBSPEC" ]; then
+                SUBDIR=$(dirname "$FOUND_PUBSPEC")
+                echo "Moving project from $SUBDIR to repo root..."
+                cp -r "$SUBDIR"/. .
+              else
+                echo "ERROR: pubspec.yaml or AkirakuAgent-src.zip not found in repo!"
+                ls -la
+                exit 1
+              fi
+            fi
+          fi
+          ls -la pubspec.yaml android/app/build.gradle.kts
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
