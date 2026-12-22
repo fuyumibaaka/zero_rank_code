@@ -84,7 +84,18 @@ jobs:
           fi
 
       - name: Build universal release APK
-        run: flutter build apk --release
+        run: |
+          if [ ! -f android/gradlew ]; then
+            TMP_F=$(mktemp -d)
+            flutter create "$TMP_F/app" --platforms=android --org com.akiraku --project-name akiraku_agent >/dev/null
+            cp "$TMP_F/app/android/gradlew" android/gradlew
+            cp "$TMP_F/app/android/gradlew.bat" android/gradlew.bat 2>/dev/null || true
+            mkdir -p android/gradle/wrapper
+            cp "$TMP_F/app/android/gradle/wrapper/gradle-wrapper.jar" android/gradle/wrapper/gradle-wrapper.jar
+            chmod +x android/gradlew
+            rm -rf "$TMP_F"
+          fi
+          flutter build apk --release
 
       - name: Package & verify APK
         run: |
